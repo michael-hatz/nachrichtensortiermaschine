@@ -19,6 +19,7 @@ import time
 import sys
 import argparse
 import fcntl
+import blogs
 import readlater
 import common
 
@@ -71,6 +72,7 @@ def getarticleandsendmail(artikel, fallback_title=None):
     print("versuche artikel zu laden")
     time.sleep(5)
     page_source = driver.page_source
+    page_url = driver.current_url  # nach Weiterleitungen
     #print(page_source)
     #url = trafilatura.fetch_url(artikel)
     h = trafilatura.extract(page_source, include_comments=False, include_formatting=True)
@@ -81,7 +83,7 @@ def getarticleandsendmail(artikel, fallback_title=None):
     #print("zeile 92")
     titeldesdokuments = driver.title or fallback_title or artikel
     if h is None:
-        raise ValueError(f"Kein Artikeltext gefunden auf {artikel}")
+        raise NoArticleText(artikel, (page_url, page_source, None))
     #print("zeile 94")
     ## 20.12.22: Hier hackt es gerade leicht, da Trafilatura eben einen extrahierten text liefert
     
@@ -109,19 +111,44 @@ def getarticleandsendmail(artikel, fallback_title=None):
 #absenden mail
     common.send_mail(smtp_config, message)
     print("Mail gesendet")
-    
+    return page_url, page_source, h
+
+
+class NoArticleText(ValueError):
+    """The page was loaded but no article text was found; page is kept for find_blog."""
+
+    def __init__(self, url, page):
+        super().__init__(f"Kein Artikeltext gefunden auf {url}")
+        self.page = page
+
+
+def find_blog(page_url, page_source, text):
+    """Remember the feed of the blog for the Discover tab. The article is more important, so
+    this runs after its state is saved, and an error here is only logged."""
+    try:
+        db = blogs.open_db()
+        try:
+            if blogs.record_article(db, page_url, page_source, text) is None:
+                print("Kein RSS-Feed gefunden")
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"Fehler bei der Feed-Suche: {e}")
+
+
 LOCK_PATH = common.data_path("pocket-ersatz.lock")
 ARCHIVE_FOLDER = "Archiv"  # processed mails of the Artikelpostfach
 
 
 def fetch_and_send(url, title=None):
     """Load the article in Firefox and mail it. Firefox is started on first use and
-    restarted after an error, since it may hang or have crashed."""
+    restarted after an error, since it may hang or have crashed.
+    Returns the page (final URL, HTML, article text) for find_blog."""
     global driver
     if driver is None:
         driver = start_driver()
     try:
-        getarticleandsendmail(url, title)
+        return getarticleandsendmail(url, title)
     except Exception:
         try:
             driver.quit()
@@ -147,11 +174,14 @@ def process_queue(start):
         item_id, url, title = item
         tried.add(item_id)
         try:
-            fetch_and_send(url, title)
+            page = fetch_and_send(url, title)
             readlater.mark_done(db, item_id)
         except Exception as e:
             print("Fehler bei " + url + ": " + str(e))
             readlater.mark_failed(db, item_id, e)
+            page = getattr(e, "page", None)
+        if page:
+            find_blog(*page)
     db.close()
 
 

@@ -8,6 +8,7 @@ from email.utils import formatdate, make_msgid
 import requests
 import time
 import csv
+import io
 import os
 import trafilatura
 from bs4 import BeautifulSoup, NavigableString
@@ -19,10 +20,11 @@ import fcntl
 import sys
 import traceback
 import html as html_lib
-from urllib.parse import urlparse, urlsplit, urlunsplit, parse_qsl, urlencode
+from urllib.parse import urlparse
 import nh3
 import common
 import feeddb
+from common import normalize_url
 
 
 #global values
@@ -341,22 +343,6 @@ def open_seen_db():
         print(f"Imported {len(urls)} URLs from {legacy_tsv_path}")
     return db
 
-# Tracking parameters that don't change the article
-TRACKING_PARAMS = re.compile(r"^(?:utm_.*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|wt_mc|wt_zmc)$", re.I)
-
-def normalize_url(url):
-    """The URL without tracking parameters and fragment, so the same article linked with
-    different utm_* parameters is recognized."""
-    try:
-        parts = urlsplit(url.strip())
-    except ValueError:
-        return url
-    params = parse_qsl(parts.query, keep_blank_values=True)
-    kept = [(k, v) for k, v in params if not TRACKING_PARAMS.match(k)]
-    # rebuild the query only if needed, urlencode may change the encoding
-    query = urlencode(kept) if len(kept) != len(params) else parts.query
-    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, query, ""))
-
 def seen_keys(entry, feed_url):
     """Keys under which an entry is remembered in seen_urls: the normalized link and the
     entry's id/GUID (scoped to the feed, since GUIDs are only unique within a feed)."""
@@ -419,7 +405,8 @@ def fetch_feed(url):
         # andere Seiten (z.B. news.ycombinator.com, 419 "Sorry") sperren gerade den Browser-User-Agent, lassen Feedreader aber durch
         response = get_with_retry(url, 'nsm-feedreader/1.0')
     response.raise_for_status()
-    feed = feedparser.parse(response.content)
+    # BytesIO: feedparser would take plain bytes for a file name first and open that file
+    feed = feedparser.parse(io.BytesIO(response.content))
     if feed.bozo and not feed.entries:
         raise ValueError(f"Feed could not be parsed: {feed.get('bozo_exception')}")
     return feed

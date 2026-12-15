@@ -4,6 +4,7 @@
 import configparser
 import logging
 import os
+import re
 import shutil
 import smtplib
 import sqlite3
@@ -11,6 +12,7 @@ import ssl
 import sys
 from email.utils import formatdate, make_msgid
 from logging.handlers import RotatingFileHandler
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 DATA_DIR = os.environ.get("NSM_DATA_DIR", "/app/data")
 
@@ -83,6 +85,24 @@ def send_mail(smtp, message):
         message["Message-ID"] = make_msgid()
     with smtp_connection(smtp["smtp_server"], smtp["port"], smtp["sender_email"], smtp["password"]) as server:
         server.sendmail(smtp["sender_email"], smtp["receiver_email"], message.as_string())
+
+
+# Tracking parameters that don't change the article
+TRACKING_PARAMS = re.compile(r"^(?:utm_.*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|wt_mc|wt_zmc)$", re.I)
+
+
+def normalize_url(url):
+    """The URL without tracking parameters and fragment, so the same article linked with
+    different utm_* parameters is recognized."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in params if not TRACKING_PARAMS.match(k)]
+    # rebuild the query only if needed, urlencode may change the encoding
+    query = urlencode(kept) if len(kept) != len(params) else parts.query
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, query, ""))
 
 
 # ---------- Logging ----------

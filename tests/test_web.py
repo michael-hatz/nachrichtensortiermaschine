@@ -3,26 +3,19 @@ import time
 import pytest
 
 
-class FakeResponse:
-    def __init__(self, url, content):
-        self.url, self.content = url, content.encode()
-
-    def raise_for_status(self):
-        pass
-
-
 RSS = "<rss version='2.0'><channel><title>Beispiel</title><item><link>https://x.example/1</link></item></channel></rss>"
 
 
 @pytest.fixture
-def pages(app_module, monkeypatch):
+def pages(monkeypatch):
+    import feedfinder
     pages = {}
 
     def fetch_url(url):
         if url not in pages:
-            raise app_module.requests.ConnectionError("404")
-        return FakeResponse(url, pages[url])
-    monkeypatch.setattr(app_module, "fetch_url", fetch_url)
+            raise feedfinder.requests.ConnectionError("404")
+        return feedfinder.Page(url, pages[url].encode())
+    monkeypatch.setattr(feedfinder, "fetch_url", fetch_url)
     return pages
 
 

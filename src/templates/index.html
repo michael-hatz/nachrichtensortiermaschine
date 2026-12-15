@@ -368,6 +368,19 @@
         .pill.ok { background: var(--success-soft); color: var(--success); }
         .pill.failed { background: var(--danger-soft); color: var(--danger); cursor: help; }
         .status-table .since { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+        .blog-table .actions { display: flex; gap: 6px; justify-content: flex-end; }
+        .blog-table .actions button { padding: 6px 11px; font-size: 13px; }
+        .pill.teaser { background: var(--warn-soft); color: var(--warn); }
+        .dismissed { margin-top: 16px; font-size: 14px; }
+        .dismissed summary { cursor: pointer; color: var(--muted); }
+        .dismissed ul { margin-top: 8px; }
+        .dismissed li button { padding: 4px 10px; font-size: 13px; }
+        dialog.preview { max-width: 720px; }
+        .preview .wz-body { font-size: 14.5px; }
+        .preview article + article { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 18px; }
+        .preview h4 { margin: 0; }
+        .preview .meta { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+        .preview .text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
         .feed-found { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; font-size: 13px; }
         .url-detect { display: flex; gap: 6px; }
         .url-detect input { flex: 1; min-width: 0; }
@@ -464,6 +477,7 @@
             <nav class="tabs" role="tablist">
                 <button type="button" class="tab active" data-tab="config">Settings</button>
                 <button type="button" class="tab" data-tab="feeds">Feeds</button>
+                <button type="button" class="tab" data-tab="discover">Discover</button>
                 <button type="button" class="tab" data-tab="filter">Filter</button>
                 <button type="button" class="tab" data-tab="killfile">Killfile</button>
                 <button type="button" class="tab" data-tab="crontab">Crontab</button>
@@ -475,7 +489,8 @@
         </div>
     </header>
 
-    <form action="/" method="POST">
+    {# autocomplete off: Firefox would restore the old text after a reload, see feeds_base #}
+    <form action="/" method="POST" autocomplete="off">
         <main class="container">
         <div id="config" class="tab-content active">
             <div class="tab-header">
@@ -493,6 +508,32 @@
             </div>
             <div class="gui" id="feeds-gui"></div>
             <textarea name="feeds" hidden spellcheck="false">{{ feeds }}</textarea>
+        </div>
+        <div id="discover" class="tab-content">
+            <div class="tab-header">
+                <h2>Discover</h2>
+                <div class="log-controls">
+                    <select id="blogs-sort" aria-label="Sort by">
+                        <option value="found">Most articles first</option>
+                        <option value="title">Alphabetical</option>
+                        <option value="last_found">Last found first</option>
+                    </select>
+                    <button type="button" class="secondary" onclick="loadBlogs(this)">Reload</button>
+                </div>
+            </div>
+            <p class="hint">Blogs your read-later articles came from. If you keep saving articles from the same blog, subscribe to it. Dismissed blogs don't come back, even if you save more of their articles. Feeds you already have aren't listed.</p>
+            <div class="feed-table-wrap">
+                <table class="feed-table status-table blog-table">
+                    <thead><tr>
+                        <th>Blog</th><th class="num">Articles</th><th>Last found</th><th>Feed content</th><th></th>
+                    </tr></thead>
+                    <tbody id="blogs-body"></tbody>
+                </table>
+            </div>
+            <details class="dismissed" id="blogs-dismissed" hidden>
+                <summary></summary>
+                <ul class="readlater-list"></ul>
+            </details>
         </div>
         <div id="filter" class="tab-content">
             <div class="tab-header">
@@ -647,6 +688,9 @@
 
     <h3>Read later without mail</h3>
     <p>In the Actions tab, drag the <strong>Read later</strong> button to your bookmarks toolbar. Clicking it on an article saves the page: a small popup confirms it and closes again. Firefox then fetches the full text right away and mails it like a link sent to the Artikelpostfach. The bookmarklet contains its own key, so it works without logging in. It only allows saving links. If you change the web password, drag the button to your toolbar again. A link that fails is retried on the next runs, up to three times; the list in the Actions tab shows its state.</p>
+
+    <h3>Discover blogs</h3>
+    <p>Whenever a read-later article is fetched, Nachrichtensortiermaschine also looks for the RSS feed of its blog. The Discover tab lists these blogs with the number of articles you saved from each. You can preview a feed, subscribe to it or dismiss it for good. Dismissing a news site also hides its other feeds. "Full text" or "teaser only" is an estimate from the feed's entries; if it says "unclear", have a look at the preview.</p>
 
     <h3>Login</h3>
     <p>The web interface asks for a login (user <code>admin</code>). Set the password with the environment variable <code>NSM_WEB_PASSWORD</code> (and optionally the user with <code>NSM_WEB_USER</code>). Without it, a random password is generated on the first start, stored in <code>web-password.txt</code> in the data volume and printed to the container log. The login is sent unencrypted over plain HTTP, so put a reverse proxy with HTTPS in front if the interface is reachable from outside your network.</p>
@@ -810,6 +854,42 @@ Currently not functional</pre>
             <button type="button" class="ghost" id="wz-anyway" hidden>Continue anyway</button>
             <button type="button" id="wz-next">Next</button>
         </div>
+    </dialog>
+
+    <dialog class="picker preview" id="blog-preview" aria-labelledby="blog-preview-title">
+        <div class="picker-head">
+            <h3 id="blog-preview-title"></h3>
+            <p>The newest entries as they are in the feed. If they break off, load the full text when you subscribe.</p>
+        </div>
+        <div class="wz-body" id="blog-preview-body"></div>
+        <div class="picker-foot">
+            <span style="margin-right: auto"></span>
+            <button type="button" class="ghost" onclick="document.getElementById('blog-preview').close()">Close</button>
+            <button type="button" id="blog-preview-subscribe">Subscribe…</button>
+        </div>
+    </dialog>
+
+    <dialog class="picker" id="blog-subscribe" aria-labelledby="blog-subscribe-title">
+        <form id="blog-subscribe-form">
+            <div class="picker-head">
+                <h3 id="blog-subscribe-title">Subscribe</h3>
+                <p id="blog-subscribe-url" style="word-break: break-all"></p>
+            </div>
+            <div class="wz-body">
+                <div class="wz-field"><label for="blog-name">Name</label>
+                    <input type="text" id="blog-name" autocomplete="off" required></div>
+                <div class="wz-field"><label for="blog-folder">Mail folder</label>
+                    <input type="text" id="blog-folder" list="imap-folders" autocomplete="off" required>
+                    <small>A folder that doesn't exist yet is created.</small></div>
+                <label class="wz-check"><input type="checkbox" id="blog-fulltext"> Load the full text from the website (for feeds with teasers only)</label>
+            </div>
+            <div class="wz-status error" id="blog-subscribe-error" role="alert"></div>
+            <div class="picker-foot">
+                <span style="margin-right: auto"></span>
+                <button type="button" class="ghost" onclick="document.getElementById('blog-subscribe').close()">Cancel</button>
+                <button type="submit" id="blog-subscribe-save">Subscribe</button>
+            </div>
+        </form>
     </dialog>
 
     <dialog class="picker" id="epub-folders" aria-labelledby="epub-folders-title">
@@ -1001,6 +1081,180 @@ Currently not functional</pre>
         }
         document.querySelector('.tab[data-tab="status"]').addEventListener('click', () => loadStatus());
         if (location.hash === '#/status') loadStatus();
+
+        // ---------- Discover: blogs of the read-later articles ----------
+        let foundBlogs = { suggestions: [], dismissed: [] };
+        const blogsSort = document.getElementById('blogs-sort');
+        const BLOG_ORDER = {
+            found: (a, b) => b.found - a.found || b.last_found.localeCompare(a.last_found),
+            title: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }),
+            last_found: (a, b) => b.last_found.localeCompare(a.last_found),
+        };
+
+        // Like fetch, but resolves with the JSON and rejects with the server's error message
+        function blogRequest(path, options) {
+            return fetch('/api/blogs' + path, options).then(response => response.json()
+                .catch(() => ({}))
+                .then(data => {
+                    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+                    return data;
+                }));
+        }
+
+        function loadBlogs(button) {
+            if (button) setBusy(button, true);
+            return blogRequest('')
+                .then(data => { foundBlogs = data; renderBlogs(); })
+                .catch(error => toast('Error: ' + error.message, 'error'))
+                .finally(() => { if (button) setBusy(button, false); });
+        }
+
+        function renderBlogs() {
+            const cell = (content, cls) => el('td', cls ? { class: cls } : {}, content);
+            const order = BLOG_ORDER[blogsSort.value];
+            const body = document.getElementById('blogs-body');
+            body.replaceChildren(...[...foundBlogs.suggestions].sort(order).map(blog => {
+                const pill = blog.fulltext === null
+                    ? el('span', { class: 'pill', title: 'Could not be determined, see the preview' }, ['unclear'])
+                    : blog.fulltext ? el('span', { class: 'pill ok' }, ['full text'])
+                                    : el('span', { class: 'pill teaser' }, ['teaser only']);
+                const name = blog.site_url
+                    ? el('a', { href: blog.site_url, target: '_blank', rel: 'noopener noreferrer' }, [blog.title]) : blog.title;
+                return el('tr', {}, [
+                    cell([name, el('span', { class: 'url' }, [blog.url])]),
+                    cell([String(blog.found)], 'num'),
+                    cell([blog.last_found]),
+                    cell([pill]),
+                    cell([el('div', { class: 'actions' }, [
+                        el('button', { type: 'button', class: 'ghost', textContent: 'Preview', onclick: e => previewBlog(blog, e.target) }),
+                        el('button', { type: 'button', class: 'secondary', textContent: 'Subscribe…', onclick: () => openSubscribe(blog) }),
+                        el('button', { type: 'button', class: 'danger', textContent: 'Dismiss', title: 'Never suggest this blog again',
+                                       onclick: e => setDismissed(blog, true, e.target) }),
+                    ])]),
+                ]);
+            }));
+            if (!foundBlogs.suggestions.length) body.append(el('tr', { class: 'empty-row' }, [el('td', { colSpan: 5 }, ['No suggestions yet. Save articles with the bookmarklet or by mail, and their blogs appear here.'])]));
+
+            const dismissed = document.getElementById('blogs-dismissed');
+            dismissed.hidden = !foundBlogs.dismissed.length;
+            dismissed.querySelector('summary').textContent = `Dismissed (${foundBlogs.dismissed.length})`;
+            dismissed.querySelector('ul').replaceChildren(...[...foundBlogs.dismissed].sort(BLOG_ORDER.title).map(blog => el('li', {}, [
+                el('a', { href: blog.site_url || blog.url, target: '_blank', rel: 'noopener noreferrer', title: blog.url }, [blog.title]),
+                el('button', { type: 'button', class: 'ghost', textContent: 'Restore', onclick: e => setDismissed(blog, false, e.target) }),
+            ])));
+        }
+        blogsSort.addEventListener('change', renderBlogs);
+
+        function setDismissed(blog, dismissed, button) {
+            setBusy(button, true);
+            blogRequest(`/${blog.id}/${dismissed ? 'dismiss' : 'restore'}`, { method: 'POST' })
+                .then(() => {
+                    toast(dismissed ? `“${blog.title}” won't be suggested again.` : `“${blog.title}” is suggested again.`);
+                    return loadBlogs();
+                })
+                .catch(error => toast('Error: ' + error.message, 'error'))
+                .finally(() => setBusy(button, false));
+        }
+
+        function previewBlog(blog, button) {
+            setBusy(button, true);
+            blogRequest(`/${blog.id}/preview`)
+                .then(({ entries }) => {
+                    const dialog = document.getElementById('blog-preview');
+                    document.getElementById('blog-preview-title').textContent = blog.title;
+                    document.getElementById('blog-preview-body').replaceChildren(...(entries.length ? entries.map(entry => {
+                        const title = entry.title || entry.link || 'Untitled';
+                        return el('article', {}, [
+                            el('h4', {}, [entry.link ? el('a', { href: entry.link, target: '_blank', rel: 'noopener noreferrer' }, [title]) : title]),
+                            el('div', { class: 'meta' }, [`${entry.date ? entry.date + ' · ' : ''}${entry.words} words in the feed`]),
+                            el('div', { class: 'text' }, [entry.text || 'No text in the feed.']),
+                        ]);
+                    }) : ['The feed has no entries.']));
+                    document.getElementById('blog-preview-subscribe').onclick = () => { dialog.close(); openSubscribe(blog); };
+                    dialog.showModal();
+                    document.getElementById('blog-preview-body').scrollTop = 0;
+                })
+                .catch(error => toast('Error: ' + error.message, 'error'))
+                .finally(() => setBusy(button, false));
+        }
+
+        const subscribeDialog = document.getElementById('blog-subscribe');
+        const subscribeError = document.getElementById('blog-subscribe-error');
+        let subscribeTo = null;
+        let subscribing = false;  // feeds.cfg is changing on the server, saving now would undo that
+
+        // Ignores http/https, www. and the last slash, like feed_key in blogs.py
+        function feedKey(url) {
+            try {
+                const { host, pathname, search } = new URL(url);
+                return host.replace(/^www\./, '') + pathname.replace(/\/+$/, '') + search;
+            } catch (e) { return url; }
+        }
+
+        function openSubscribe(blog) {
+            subscribeTo = blog;
+            document.getElementById('blog-subscribe-url').textContent = blog.url;
+            document.getElementById('blog-name').value = blog.title.replace(/[\[\]]/g, '').trim();
+            document.getElementById('blog-folder').value = 'INBOX';
+            document.getElementById('blog-fulltext').checked = blog.fulltext === false;
+            subscribeError.textContent = '';
+            subscribeDialog.showModal();
+        }
+
+        document.getElementById('blog-subscribe-form').addEventListener('submit', e => {
+            e.preventDefault();
+            const name = document.getElementById('blog-name').value.trim();
+            // also the feeds added in the Feeds tab that aren't saved yet, which the server doesn't know
+            const ownFeeds = parseFeeds(field('feeds').value);
+            if (ownFeeds.some(feed => feed.name.toLowerCase() === name.toLowerCase())) {
+                subscribeError.textContent = 'A feed with this name already exists.';
+                return;
+            }
+            if (ownFeeds.some(feed => subscribeTo.feed_urls.some(url => feedKey(url) === feedKey(feed.url)))) {
+                subscribeError.textContent = 'This feed is already in the Feeds tab.';
+                return;
+            }
+            if (document.getElementById('save-button').disabled) {
+                subscribeError.textContent = 'Your changes are still being saved, please try again in a moment.';
+                return;
+            }
+            const blog = subscribeTo;
+            const stillOpen = () => subscribeDialog.open && subscribeTo === blog;
+            const button = document.getElementById('blog-subscribe-save');
+            subscribeError.textContent = '';
+            setBusy(button, true);
+            subscribing = true;
+            blogRequest(`/${blog.id}/subscribe`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, folder: document.getElementById('blog-folder').value.trim(),
+                                       fulltext: document.getElementById('blog-fulltext').checked }),
+            })
+                .then(result => {
+                    // feeds.cfg changed on the server: add the feed here too, or the next save would remove it
+                    const feeds = field('feeds');
+                    const append = text => (text.trimEnd() ? text.trimEnd() + '\n\n' : '') + result.section;
+                    const edited = append(feeds.value);
+                    feeds.defaultValue = append(feeds.defaultValue);  // what the server has, see feeds_base
+                    feeds.value = edited;
+                    subscribing = false;
+                    renderFeeds();
+                    if (stillOpen()) subscribeDialog.close();
+                    toast(`Subscribed to “${name}”. Its articles arrive with the next feed run.`);
+                    if (result.created_folders.length) {
+                        toast('Created mail folders: ' + result.created_folders.join(', '));
+                        result.created_folders.forEach(folder => folderList.append(el('option', { value: folder })));
+                    }
+                    if (result.folder_error) toast('Could not create missing mail folders: ' + result.folder_error, 'error');
+                    return loadBlogs();
+                })
+                .catch(error => {
+                    if (stillOpen()) subscribeError.textContent = error.message;
+                    else toast(`Could not subscribe to “${blog.title}”: ${error.message}`, 'error');
+                })
+                .finally(() => { subscribing = false; setBusy(button, false); });
+        });
+        document.querySelector('.tab[data-tab="discover"]').addEventListener('click', () => loadBlogs());
+        if (location.hash === '#/discover') loadBlogs();
 
         function downloadFile(action, button) {
             setBusy(button, true);
@@ -1776,10 +2030,14 @@ Currently not functional</pre>
         const form = document.querySelector('form');
         form.addEventListener('submit', function(e) {
             e.preventDefault();
+            if (subscribing) { toast('Subscribing to a feed, please save again in a moment.', 'info'); return; }
             const button = document.getElementById('save-button');
             setBusy(button, true);
             setSaveState('saving', 'Saving…');
             const formData = new FormData(this);
+            // defaultValue is feeds.cfg as this page knows it from the server, so the server
+            // can tell whether it was changed elsewhere in the meantime
+            formData.append('feeds_base', field('feeds').defaultValue);
 
             fetch('/', {
                 method: 'POST',
@@ -1797,6 +2055,9 @@ Currently not functional</pre>
             })
             .then(result => {
                 dirty = false;
+                const edited = field('feeds').value;
+                field('feeds').defaultValue = formData.get('feeds').replace(/\r\n/g, '\n');
+                field('feeds').value = edited;
                 setSaveState('saved', 'All changes saved');
                 if (result.created_folders.length) {
                     toast('Created mail folders: ' + result.created_folders.join(', '));
