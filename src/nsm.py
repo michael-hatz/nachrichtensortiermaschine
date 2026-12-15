@@ -47,6 +47,9 @@ REQUEST_TIMEOUT = 60    # seconds for feed/article downloads and IMAP connection
 FEED_TIMEOUT = 600      # max. seconds per feed, so a hanging feed can't block the others
 ERROR_MAIL_INTERVAL = 24  # hours; a feed that keeps failing is reported at most this often
 FETCH_RETRY_PAUSES = (5, 30)  # seconds to wait before each retry of a failed feed download
+BROWSER_USER_AGENT = 'Mozilla/5.0'
+FEEDREADER_USER_AGENT = 'nsm-feedreader/1.0'  # some sites block the browser one, but let feed readers through
+BLOCKED_STATUS = (403, 419, 429)  # HTTP status codes used to turn away an unwanted User-Agent
 
 
 class FeedTimeout(Exception):
@@ -397,14 +400,29 @@ def get_with_retry(url, user_agent):
             time.sleep(pause)
     return requests.get(url, headers={'User-Agent': user_agent}, timeout=REQUEST_TIMEOUT)
 
+# Bot checks and denials that are usually sent with status 200 instead of the page: Anubis
+# (e.g. hypotheses.org) and Fastly (e.g. theguardian.com). Matches the markup, so articles
+# about them aren't affected.
+CHALLENGE_PAGE = re.compile(rb"""<script id="anubis_(?:version|challenge)"|<title>Client Challenge</title>""")
+
+def block_reason(response):
+    """Why the site turned away this User-Agent, or None if it didn't."""
+    if CHALLENGE_PAGE.search(response.content):
+        return f"bot check (HTTP {response.status_code})"
+    if response.status_code in BLOCKED_STATUS:
+        return f"HTTP {response.status_code}"
+    return None
+
 def fetch_feed(url):
     """Download and parse a feed; raise if it can't be fetched or parsed."""
     #diese Nutzung von Feedparser ist, weil einige Seiten den Feedparser direkt blocken, bzw. requests ohne header
-    response = get_with_retry(url, 'Mozilla/5.0')
-    if response.status_code in (403, 419, 429):
+    response = get_with_retry(url, BROWSER_USER_AGENT)
+    if block_reason(response):
         # andere Seiten (z.B. news.ycombinator.com, 419 "Sorry") sperren gerade den Browser-User-Agent, lassen Feedreader aber durch
-        response = get_with_retry(url, 'nsm-feedreader/1.0')
+        response = get_with_retry(url, FEEDREADER_USER_AGENT)
     response.raise_for_status()
+    if block_reason(response):
+        raise ValueError(f"Feed is blocked by the site: {block_reason(response)}")
     # BytesIO: feedparser would take plain bytes for a file name first and open that file
     feed = feedparser.parse(io.BytesIO(response.content))
     if feed.bozo and not feed.entries:
@@ -461,16 +479,23 @@ def find_page_redirect(html):
 
 def download_page(url):
     """Return (html bytes, final url) of a page, or (None, url) if it can't be fetched.
-    Uses a browser User-Agent, since some sites (e.g. spektrum.de) block trafilatura's default one."""
-    try:
-        response = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=REQUEST_TIMEOUT)
-    except requests.RequestException as e:
-        print(f"Download failed for {url}: {e}")
-        return None, url
-    if not response.ok:
-        print(f"Download failed for {url}: HTTP {response.status_code}")
-        return None, response.url
-    return response.content, response.url
+    Uses a browser User-Agent first, since some sites (e.g. spektrum.de) block trafilatura's
+    default one, and the feed reader one if the site blocks that or answers with a bot check."""
+    final_url = url
+    for user_agent in (BROWSER_USER_AGENT, FEEDREADER_USER_AGENT):
+        try:
+            response = requests.get(url, headers={'User-Agent': user_agent}, timeout=REQUEST_TIMEOUT)
+        except requests.RequestException as e:
+            print(f"Download failed for {url}: {e}")
+            break
+        final_url = response.url
+        blocked = block_reason(response)
+        if response.ok and not blocked:
+            return response.content, final_url
+        print(f"Download failed for {url} as {user_agent}: {blocked or f'HTTP {response.status_code}'}")
+        if not blocked:
+            break
+    return None, final_url
 
 def fetch_article(url):
     """Download an article, following redirect notice pages (e.g. follow.it tracking links).
