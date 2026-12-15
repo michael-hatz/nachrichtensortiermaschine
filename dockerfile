@@ -71,7 +71,8 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Application code
 COPY src/common.py src/feeddb.py src/nsm.py src/mailtext.py src/pocket-ersatz.py src/pocket-mailer.py \
-     src/pocket-mailer-epub.py src/archive-sort.py src/readlater.py src/app.py ./
+     src/pocket-mailer-epub.py src/archive-sort.py src/readlater.py src/feedfinder.py \
+     src/blogs.py src/app.py ./
 COPY src/templates/ /app/templates/
 
 # Firefox extensions, loaded by pocket-ersatz.py via install_addon

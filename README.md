@@ -36,6 +36,11 @@ There are three ways to save an article for later:
 
 The program then opens the page in a browser in the background. A cookie-banner blocker and a paywall bypass extension are installed in that browser. It extracts the article and mails you the full text. If a link fails, it is tried again up to three times. The web interface shows the state of each link.
 
+### Discover blogs
+- **Suggestions from your own reading:** For every article you save for later, the program looks for the RSS feed of its blog and counts how many articles you have saved from it. The **Discover** tab lists these blogs, sorted by number of articles, name or last find.
+- **Full text or teaser:** The list shows whether a feed contains whole articles. A preview shows the newest entries.
+- **Subscribe** right from the list and pick a mail folder, or **dismiss** a suggestion, e.g. a news site. Dismissed blogs don't come back.
+
 ### Reading lists for e-readers
 - **EPUB:** The articles in your read-later folder become one e-book with a cover and a table of contents. It works well on Tolino and other e-ink readers.
 - **More EPUB options:** Choose folders and get one chapter per folder, or get all unread mails of the whole mailbox.

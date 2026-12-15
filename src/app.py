@@ -3,6 +3,7 @@ import os
 import subprocess
 import configparser
 import fcntl
+import functools
 import hashlib
 import hmac
 import io
@@ -13,7 +14,7 @@ import smtplib
 import socket
 import tempfile
 import threading
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse
 from datetime import date, datetime
 from xml.etree.ElementTree import Element, SubElement, tostring, ElementTree
 import defusedxml.ElementTree as SafeET
@@ -23,9 +24,9 @@ from imap_tools.errors import MailboxLoginError
 import readlater
 import common
 import feeddb
+import blogs
 import requests
-import feedparser
-from bs4 import BeautifulSoup
+from feedfinder import discover_feeds
 
 app = Flask(__name__)
 UPLOAD_FOLDER = common.DATA_DIR
@@ -241,6 +242,16 @@ def save_readlater():
     return render_template('saved.html', ok=ok, message=message, url=request.args.get('url', ''),
                            title=request.args.get('title', '')), status
 
+# Held while a request reads and rewrites feeds.cfg, so simultaneous requests don't undo each other
+feeds_lock = threading.Lock()
+
+def with_feeds_lock(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        with feeds_lock:
+            return view(*args, **kwargs)
+    return wrapper
+
 # ---------- Feed status ----------
 
 @app.route('/api/status', methods=['GET'])
@@ -257,51 +268,6 @@ def feed_status():
 
 # ---------- Feed discovery ----------
 
-# not application/json: WordPress links its REST API that way
-FEED_TYPES = {'application/rss+xml', 'application/atom+xml', 'application/feed+json', 'application/rdf+xml',
-              'application/x-rss+xml', 'text/xml', 'application/xml'}
-# tried if the page doesn't link a feed
-COMMON_FEED_PATHS = ['/feed', '/rss', '/feed.xml', '/rss.xml', '/atom.xml', '/index.xml', '/feed/']
-DISCOVERY_TIMEOUT = 15
-
-def fetch_url(url):
-    response = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=DISCOVERY_TIMEOUT)
-    response.raise_for_status()
-    return response
-
-def as_feed(response):
-    """{'url', 'title'} if the response is a feed, else None."""
-    parsed = feedparser.parse(response.content)
-    if parsed.get('version') and (parsed.entries or parsed.feed.get('title')):
-        return {'url': response.url, 'title': parsed.feed.get('title', '')}
-    return None
-
-def discover_feeds(url):
-    """Feeds for a URL: the URL itself if it is a feed, else the feeds the page links with
-    <link rel="alternate">, else feeds at the usual paths."""
-    response = fetch_url(url)
-    feed = as_feed(response)
-    if feed:
-        return [feed]
-    found = []
-    soup = BeautifulSoup(response.content, 'html.parser')
-    for link in soup.find_all('link', href=True):
-        rel = [r.lower() for r in (link.get('rel') or [])]
-        if 'alternate' in rel and (link.get('type') or '').split(';')[0].strip().lower() in FEED_TYPES:
-            href = urljoin(response.url, link['href'])
-            if urlparse(href).scheme in ('http', 'https') and all(f['url'] != href for f in found):
-                found.append({'url': href, 'title': (link.get('title') or '').strip()})
-    if found:
-        return found
-    for path in COMMON_FEED_PATHS:
-        try:
-            feed = as_feed(fetch_url(urljoin(response.url, path)))
-        except requests.RequestException:
-            continue
-        if feed:
-            return [feed]
-    return []
-
 @app.route('/api/discover-feed', methods=['POST'])
 def discover_feed():
     url = ((request.get_json(silent=True) or {}).get('url') or '').strip()
@@ -316,6 +282,79 @@ def discover_feed():
     if not feeds:
         return jsonify({'error': 'No feed found on this page.'}), 404
     return jsonify({'feeds': feeds})
+
+# ---------- Blog discovery ----------
+
+@app.route('/api/blogs', methods=['GET'])
+def list_blogs():
+    """Blogs that read-later articles came from (see blogs.py)."""
+    feeds = common.load_feeds()
+    subscribed = [feeds[section].get('url', '') for section in feeds.sections()]
+    db = blogs.open_db()
+    try:
+        return jsonify(blogs.overview(db, subscribed))
+    finally:
+        db.close()
+
+@app.route('/api/blogs/<int:blog_id>/<any(dismiss, restore):action>', methods=['POST'])
+def dismiss_blog(blog_id, action):
+    db = blogs.open_db()
+    try:
+        if not blogs.set_dismissed(db, blog_id, action == 'dismiss'):
+            return jsonify({'error': 'Unknown blog'}), 404
+    finally:
+        db.close()
+    return jsonify({'ok': True})
+
+def blog_feed(blog_id):
+    db = blogs.open_db()
+    try:
+        return blogs.feed_of(db, blog_id)
+    finally:
+        db.close()
+
+@app.route('/api/blogs/<int:blog_id>/preview', methods=['GET'])
+def preview_blog(blog_id):
+    feed = blog_feed(blog_id)
+    if not feed:
+        return jsonify({'error': 'Unknown blog'}), 404
+    try:
+        entries = blogs.preview(feed[0])
+    except requests.RequestException as e:
+        return jsonify({'error': f'The feed could not be loaded: {e}'}), 502
+    if entries is None:
+        return jsonify({'error': 'There is no feed at this address anymore.'}), 502
+    return jsonify({'entries': entries})
+
+@app.route('/api/blogs/<int:blog_id>/subscribe', methods=['POST'])
+def subscribe_blog(blog_id):
+    """Add the feed of a found blog to feeds.cfg right away. Returns the new section, so the page
+    can add it to its copy of feeds.cfg; otherwise the next "Save changes" would remove it."""
+    feed = blog_feed(blog_id)
+    if not feed:
+        return jsonify({'error': 'Unknown blog'}), 404
+    url, feed_keys = feed
+    data = request.get_json(silent=True) or {}
+    name = ' '.join(str(data.get('name') or '').split())
+    folder = ' '.join(str(data.get('folder') or '').split()) or 'INBOX'
+    if not name:
+        return jsonify({'error': 'Please enter a name.'}), 400
+    if re.search(r'[\[\]]', name) or name.upper() == 'DEFAULT':  # [DEFAULT] is special in INI files
+        return jsonify({'error': 'The name must not contain [ or ] and must not be "DEFAULT".'}), 400
+    with feeds_lock:
+        feeds = common.load_feeds()
+        if any(section.lower() == name.lower() for section in feeds.sections()):
+            return jsonify({'error': 'A feed with this name already exists.'}), 409
+        if any(blogs.feed_key(feeds[section].get('url', '')) in feed_keys for section in feeds.sections()):
+            return jsonify({'error': 'You have already subscribed to this feed.'}), 409
+        section = blogs.feeds_cfg_section(name, url, folder, data.get('fulltext') is True)
+        try:
+            current = read_file(common.FEEDS_PATH).rstrip()
+        except FileNotFoundError:
+            current = ''
+        write_file(common.FEEDS_PATH, (current + '\n\n' if current else '') + section)
+    created_folders, folder_error = create_missing_feed_folders()
+    return jsonify({'section': section, 'created_folders': created_folders, 'folder_error': folder_error})
 
 # ---------- Logs ----------
 
@@ -416,6 +455,7 @@ def index():
     )
 
 @app.route('/', methods=['POST'])
+@with_feeds_lock
 def save():
     # Get the new content from the forms
     config_content = request.form.get('config', '')
@@ -443,6 +483,21 @@ def save():
                                  'scripts in /app are allowed, e.g. "58 * * * * nsm /opt/venv/bin/python3 '
                                  '/app/nsm.py". Rejected lines: ' + ' | '.join(bad_lines)}), 400
 
+    # Another tab, an OPML import or the Discover tab may have changed feeds.cfg since this page
+    # was loaded. If the page didn't edit the feeds itself, keep the newer file
+    try:
+        current_feeds = normalize(read_file(common.FEEDS_PATH))
+    except FileNotFoundError:
+        current_feeds = ""
+    feeds_changed = current_feeds != normalize(feeds_content)
+    if 'feeds_base' in request.form:
+        base = normalize(request.form['feeds_base']).strip()
+        if normalize(feeds_content).strip() == base:
+            feeds_changed = False
+        elif feeds_changed and current_feeds.strip() != base:
+            return jsonify({'error': 'Nothing was saved: the feeds were changed somewhere else, e.g. in '
+                                     'another tab. Please reload the page and make your changes again.'}), 409
+
     # Save config.cfg if changed
     try:
         current_config = normalize(read_file(CONFIG_PATH))
@@ -452,12 +507,8 @@ def save():
         write_file(CONFIG_PATH, config_content)
 
     # Save feeds.cfg if changed
-    try:
-        current_feeds = normalize(read_file(common.FEEDS_PATH))
-    except FileNotFoundError:
-        current_feeds = ""
     created_folders, folder_error = [], None
-    if current_feeds != normalize(feeds_content):
+    if feeds_changed:
         write_file(common.FEEDS_PATH, feeds_content)
         created_folders, folder_error = create_missing_feed_folders()
 
@@ -758,6 +809,7 @@ def export_opml():
     return send_file(opml_path, as_attachment=True, download_name='feeds.opml')
 
 @app.route('/import-opml', methods=['POST'])
+@with_feeds_lock
 def import_opml():
     """Import an OPML file and update feeds.cfg."""
     print("Request files:", request.files)  # Debug: Log request files
