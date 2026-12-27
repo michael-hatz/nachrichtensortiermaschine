@@ -8,6 +8,10 @@ It also replaces Pocket and Instapaper. Send it a link and it fetches the whole 
 
 Everything runs in one Docker container, and you manage it in a web interface.
 
+[![Watch the trailer (72 seconds)](docs/trailer.jpg)](docs/trailer.mp4)
+
+*Click the image to watch the trailer (72 seconds, with sound).*
+
 ![Feeds overview](docs/screenshots/feeds.png)
 
 ---
